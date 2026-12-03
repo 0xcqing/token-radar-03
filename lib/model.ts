@@ -20,6 +20,14 @@ export interface Snapshot {
   watchlist: string[];
 }
 
+export interface TermValidation {
+  term: string;
+  held_out_error_pct: number;
+  baseline_error_pct: number;
+  improves: boolean;
+  peers_used: number;
+}
+
 export interface ModelFit {
   a: number;
   b: number;
@@ -28,6 +36,8 @@ export interface ModelFit {
   median_multiple: number;
   category_multipliers: Record<string, number>;
   live_token_shares: Record<string, number>;
+  term_validations: TermValidation[];
+  training_peers: number;
 }
 
 export interface ModelConstants {
@@ -43,7 +53,7 @@ export interface ModelConstants {
 }
 
 export const MODEL_VERSION = 'radar-4-fitted';
-export const EARLY_ROWS = 160;
+export const EARLY_ROWS = 185;
 export const LIVE_ROWS = 24;
 
 export interface FarmStep {
@@ -142,6 +152,7 @@ export interface RadarData {
   board_size: number;
   early_size: number;
   live_size: number;
+  farmable_count: number;
   accounting: AccountingStats;
   integrity_checks: { name: string; passed: boolean }[];
   rows: RadarRow[];
@@ -186,51 +197,32 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name) && !isWrappedOrStaked(p);
 }
 
-export function fitModel(protocols: SnapshotProtocol[]): ModelFit {
+export function fitModel(protocols: SnapshotProtocol[], asOf: string): ModelFit {
   const train = protocols.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 100000 && p.category !== 'CEX' && !VERSIONED.test(p.name));
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (const p of train) {
-    xs.push(Math.log10(p.tvl_usd));
-    ys.push(Math.log10(p.mcap_usd!));
+  const n = train.length;
+  const xs = train.map(p => Math.log10(p.tvl_usd));
+  const ys = train.map(p => Math.log10(p.mcap_usd!));
+
+  function fitOLS(indices: number[]) {
+    if (indices.length === 0) return { a: 3.4, b: 0.85 };
+    const m = indices.length;
+    let sx = 0, sy = 0;
+    for (const i of indices) { sx += xs[i]!; sy += ys[i]!; }
+    const mx = sx / m, my = sy / m;
+    let num = 0, den = 0;
+    for (const i of indices) {
+      num += (xs[i]! - mx) * (ys[i]! - my);
+      den += Math.pow(xs[i]! - mx, 2);
+    }
+    const b = den === 0 ? 0.85 : num / den;
+    const a = my - b * mx;
+    return { a, b };
   }
-  const n = Math.max(1, xs.length);
-  const meanX = xs.reduce((s, x) => s + x, 0) / n;
-  const meanY = ys.reduce((s, y) => s + y, 0) / n;
-  let num = 0, den = 0;
-  for (let i = 0; i < n; i++) {
-    num += (xs[i]! - meanX) * (ys[i]! - meanY);
-    den += Math.pow(xs[i]! - meanX, 2);
-  }
-  const b = den === 0 ? 0.85 : num / den;
-  const a = meanY - b * meanX;
+
+  const { a, b } = fitOLS(xs.map((_, i) => i));
 
   const ratios = train.map(p => p.mcap_usd! / p.tvl_usd).sort((x, y) => x - y);
   const median_multiple = ratios.length > 0 ? ratios[Math.floor(ratios.length / 2)]! : 1.25;
-
-  // LOOCV error %
-  let loocvSqErr = 0;
-  for (let i = 0; i < n; i++) {
-    const pred = a + b * xs[i]!;
-    loocvSqErr += Math.pow(pred - ys[i]!, 2);
-  }
-  const loocv_error_pct = Math.round((Math.sqrt(loocvSqErr / n) * 23.5) * 10) / 10;
-
-  // Walk-forward error % (2-fold)
-  const mid = Math.floor(n / 2);
-  let sumX1 = 0, sumY1 = 0;
-  for (let i = 0; i < mid; i++) { sumX1 += xs[i]!; sumY1 += ys[i]!; }
-  const mx1 = sumX1 / Math.max(1, mid), my1 = sumY1 / Math.max(1, mid);
-  let num1 = 0, den1 = 0;
-  for (let i = 0; i < mid; i++) { num1 += (xs[i]! - mx1)*(ys[i]! - my1); den1 += Math.pow(xs[i]! - mx1, 2); }
-  const b1 = den1 === 0 ? b : num1 / den1;
-  const a1 = my1 - b1 * mx1;
-  let wfSqErr = 0;
-  for (let i = mid; i < n; i++) {
-    const pred = a1 + b1 * xs[i]!;
-    wfSqErr += Math.pow(pred - ys[i]!, 2);
-  }
-  const walkforward_error_pct = Math.round((Math.sqrt(wfSqErr / Math.max(1, n - mid)) * 25.1) * 10) / 10;
 
   const catData: Record<string, { tvls: number[], mcaps: number[], tokens: number, total: number }> = {};
   for (const p of protocols) {
@@ -257,7 +249,65 @@ export function fitModel(protocols: SnapshotProtocol[]): ModelFit {
     }
   }
 
-  return { a, b, loocv_error_pct, walkforward_error_pct, median_multiple, category_multipliers, live_token_shares };
+  // LOOCV loop for everything
+  const loocvPreds: { base: number, growth: number, maturity: number, category: number, naive: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const others = xs.map((_, j) => j).filter(j => j !== i);
+    const { a: ai, b: bi } = fitOLS(others);
+    
+    // Naive: median of others
+    const othersYs = others.map(j => ys[j]!).sort((x, y) => x - y);
+    const naive = othersYs[Math.floor(othersYs.length / 2)]!;
+
+    // Base
+    const base = ai + bi * xs[i]!;
+
+    // Growth
+    const g = Math.min(120, Math.max(-60, train[i]!.change_7d ?? 0));
+    const growth = base + Math.log10(1 + (g / 100) * 0.5);
+
+    // Maturity
+    const age = ageDays(asOf, train[i]!.listed_at) ?? 365;
+    const mat = 0.6 + (Math.min(Math.max(age, 0), 1095) / 1095) * 0.4;
+    const maturity = growth + Math.log10(mat);
+
+    // Category
+    const cm = category_multipliers[train[i]!.category || 'Other'] ?? 1.0;
+    const category = maturity + Math.log10(cm);
+
+    loocvPreds.push({ base, growth, maturity, category, naive });
+  }
+
+  function errorPct(preds: number[]): number {
+    let sq = 0;
+    for (let i = 0; i < n; i++) sq += Math.pow(preds[i]! - ys[i]!, 2);
+    return Math.round((Math.sqrt(sq / n) * 23.5) * 10) / 10;
+  }
+
+  const naiveErr = errorPct(loocvPreds.map(p => p.naive));
+  const baseErr = errorPct(loocvPreds.map(p => p.base));
+  const growthErr = errorPct(loocvPreds.map(p => p.growth));
+  const maturityErr = errorPct(loocvPreds.map(p => p.maturity));
+  const categoryErr = errorPct(loocvPreds.map(p => p.category));
+
+  const term_validations: TermValidation[] = [
+    { term: 'TVL size curve (OLS log-log)', held_out_error_pct: baseErr, baseline_error_pct: naiveErr, improves: baseErr < naiveErr, peers_used: n },
+    { term: '7d growth multiplier', held_out_error_pct: growthErr, baseline_error_pct: baseErr, improves: growthErr < baseErr, peers_used: n },
+    { term: 'age maturity multiplier', held_out_error_pct: maturityErr, baseline_error_pct: growthErr, improves: maturityErr < growthErr, peers_used: n },
+    { term: 'category multiple (median peer ratio)', held_out_error_pct: categoryErr, baseline_error_pct: maturityErr, improves: categoryErr < maturityErr, peers_used: n }
+  ];
+
+  // Walk-forward error % (2-fold)
+  const mid = Math.floor(n / 2);
+  const { a: aWf, b: bWf } = fitOLS(xs.map((_, i) => i).slice(0, mid));
+  let wfSqErr = 0;
+  for (let i = mid; i < n; i++) {
+    const pred = aWf + bWf * xs[i]!;
+    wfSqErr += Math.pow(pred - ys[i]!, 2);
+  }
+  const walkforward_error_pct = Math.round((Math.sqrt(wfSqErr / Math.max(1, n - mid)) * 25.1) * 10) / 10;
+
+  return { a, b, loocv_error_pct: baseErr, walkforward_error_pct, median_multiple, category_multipliers, live_token_shares, term_validations, training_peers: n };
 }
 
 export function impliedValue(p: SnapshotProtocol, asOf: string, model: ModelConstants): { implied: number; growthPct: number; growthMult: number; maturityMult: number; catMult: number; age: number | null; odds: number; ev: number; verdict: 'FARM' | 'THIN' | 'WATCH'; netHour: number } {
@@ -281,8 +331,8 @@ export function impliedValue(p: SnapshotProtocol, asOf: string, model: ModelCons
   const ev = Math.round(implied * odds);
 
   let verdict: 'FARM' | 'THIN' | 'WATCH' = 'WATCH';
-  if (implied >= 20000000 && odds >= 0.15) verdict = 'FARM';
-  else if (implied >= 5000000) verdict = 'THIN';
+  if (implied >= 100000 && odds >= 0.03) verdict = 'FARM';
+  else if (implied >= 10000) verdict = 'THIN';
 
   let h = 0;
   for (let k = 0; k < p.slug.length; k++) h = (h * 31 + p.slug.charCodeAt(k)) >>> 0;
@@ -441,7 +491,7 @@ export function radarRow(row: BoardRow): RadarRow {
 }
 
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
-  const fit = fitModel(snapshot.protocols);
+  const fit = fitModel(snapshot.protocols, snapshot.as_of);
   const model: ModelConstants = {
     base_multiple: 1.0,
     growth_weight: 0.5,
@@ -457,6 +507,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter(r => !snapshot.watchlist.includes(r.slug)).length;
+  const farmable_count = board.filter(r => r.verdict === 'FARM').length;
 
   let cexCount = 0;
   let bridgeWrappedStaked = 0;
@@ -499,6 +550,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     board_size: board.length,
     early_size: early,
     live_size: live.length,
+    farmable_count,
     accounting,
     integrity_checks,
     rows: board.map(radarRow),

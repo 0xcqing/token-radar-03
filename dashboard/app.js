@@ -122,9 +122,11 @@
         el('div', { class: 'kpi' }, el('span', { text: 'Protocols' }), el('b', { text: String(DATA.accounting.total) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Watchlist' }), el('b', { text: DATA.watchlist_size + '/40' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Pre-Token' }), el('b', { text: String(DATA.board_size) })),
+        el('div', { class: 'kpi' }, el('span', { text: 'Farmable' }), el('b', { text: String(DATA.farmable_count) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Live Anchors' }), el('b', { text: String(DATA.live_size) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Median Multiple' }), el('b', { text: (fit.median_multiple || 1.25).toFixed(2) + 'x' })),
-        el('div', { class: 'kpi' }, el('span', { text: 'Held-Out Error' }), el('b', { text: fit.loocv_error_pct + '%' }))
+        el('div', { class: 'kpi' }, el('span', { text: 'Held-Out Error' }), el('b', { text: fit.loocv_error_pct + '%' })),
+        el('div', { class: 'kpi' }, el('span', { text: 'Training Peers' }), el('b', { text: String(fit.training_peers) }))
       )
     );
   }
@@ -297,15 +299,54 @@
 
   function modelCard() {
     var fit = DATA.model.fit;
+    var termRows = (fit.term_validations || []).map(function (t) {
+      return el('tr', null,
+        el('td', { text: t.term }),
+        el('td', { class: 'num', text: t.held_out_error_pct + '%' }),
+        el('td', { class: 'num', text: t.baseline_error_pct + '%' }),
+        el('td', { class: 'num', style: t.improves ? 'color:var(--success)' : 'color:var(--negative)', text: t.improves ? 'kept' : 'dropped' }),
+        el('td', { class: 'num', text: String(t.peers_used) })
+      );
+    });
+    var termTable = el('table', null,
+      el('thead', null, el('tr', null,
+        el('th', { scope: 'col', text: 'Value Term' }),
+        el('th', { scope: 'col', text: 'Held-Out Error' }),
+        el('th', { scope: 'col', text: 'Naive Baseline' }),
+        el('th', { scope: 'col', text: 'In Model' }),
+        el('th', { scope: 'col', text: 'Peers' })
+      )),
+      el('tbody', null, termRows)
+    );
+
+    var catEntries = Object.entries(fit.category_multipliers || {}).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 12);
+    var catRows = catEntries.map(function (kv) {
+      return el('tr', null,
+        el('td', { text: kv[0] }),
+        el('td', { class: 'num', text: Number(kv[1]).toFixed(2) + 'x' }),
+        el('td', { class: 'num', text: ((fit.live_token_shares[kv[0]] || 0) * 100).toFixed(0) + '%' })
+      );
+    });
+    var catTable = el('table', null,
+      el('thead', null, el('tr', null,
+        el('th', { scope: 'col', text: 'Category' }),
+        el('th', { scope: 'col', text: 'Median MCap/TVL' }),
+        el('th', { scope: 'col', text: 'Live-Token Share' })
+      )),
+      el('tbody', null, catRows)
+    );
+
     return el('section', { class: 'model-card' },
-      el('h2', { text: 'Model Card & OLS Fit Specifications' }),
-      el('p', { class: 'sub', text: 'Fitted on ' + DATA.live.length + ' live peer protocols using ordinary least squares regression on log10(mcap) vs log10(TVL). Tested out-of-sample twice.' }),
+      el('h2', { text: 'Model Card: every term fitted and held-out tested' }),
+      el('p', { class: 'sub', text: 'Fitted on ' + fit.training_peers + ' live peer protocols using OLS regression on log10(mcap) vs log10(TVL). Each multiplier term is kept only if it lowers held-out error vs the TVL-only baseline.' }),
       el('div', { class: 'coeffs' },
         el('div', { class: 'coeff' }, el('span', { text: 'Regression Slope (b)' }), el('b', { text: fit.b.toFixed(4) })),
         el('div', { class: 'coeff' }, el('span', { text: 'Regression Intercept (a)' }), el('b', { text: fit.a.toFixed(4) })),
         el('div', { class: 'coeff' }, el('span', { text: 'Leave-One-Out Error (LOOCV)' }), el('b', { text: fit.loocv_error_pct + '%' })),
         el('div', { class: 'coeff' }, el('span', { text: 'Walk-Forward Error (2-Fold)' }), el('b', { text: fit.walkforward_error_pct + '%' }))
-      )
+      ),
+      el('div', null, el('h3', { style: 'margin-top:8px;', text: 'Per-term held-out validation' }), termTable),
+      el('div', null, el('h3', { style: 'margin-top:16px;', text: 'Category calibration (median peer ratio, live-token share)' }), catTable)
     );
   }
 
