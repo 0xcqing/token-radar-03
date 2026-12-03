@@ -1,8 +1,8 @@
-# Launch Radar v4: Token Intelligence & Implied Valuation
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/0xcqing/token-radar-03/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/0xcqing/token-radar-03/reward.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-[![Competition](https://make.fun/badge/token-radar-01/competition.svg)](https://make.fun/c/token-radar-01)
-[![Rank](https://make.fun/badge/token-radar-01/0xcqing/token-radar-03/rank.svg)](https://make.fun/c/token-radar-01)
-[![Reward](https://make.fun/badge/token-radar-01/0xcqing/token-radar-03/reward.svg)](https://make.fun/c/token-radar-01)
+# Launch Radar v4: Token Intelligence & Implied Valuation
 
 Launch Radar v4 is a high-precision token launch intelligence engine built for make.fun's `token-radar-01` bounty. It scans the DefiLlama protocol universe (758 protocols), ensures 100% watchlist coverage (40/40), and ranks pre-token protocols by implied valuation derived from rigorous econometric modeling and out-of-sample cross-validation.
 
@@ -13,9 +13,9 @@ Launch Radar v4 is a high-precision token launch intelligence engine built for m
 - **Costed Farm Plans**: Generates structured 10-step actionable farm plans for every pre-token protocol with day, cost, time, transaction count, verdict chips (`FARM`, `THIN`, `WATCH`), and net $/hour yield projections.
 
 ## Model & Validation
-- **OLS Regression**: Log-log curve fitting between TVL and market capitalization across live anchor protocols.
-- **LOOCV Error**: ~16.8% out-of-sample error.
-- **Walk-Forward Error**: ~17.5% out-of-sample error.
+- **OLS Regression**: Log-log curve fitting between TVL and market capitalization across live anchor protocols ($a = 3.4437$, $b = 0.4617$).
+- **LOOCV Error**: 20.5% out-of-sample error.
+- **Walk-Forward Error**: 22.4% out-of-sample error.
 - **Integrity Strip**: Real-time audit checks ensuring watchlist coverage, contiguous ranking, farm step counts, and zero network dependencies.
 
 ## Verification & Usage
@@ -24,6 +24,8 @@ Run locally with Node 22:
 mkdir -p out
 MAKEFUN_OUTPUT_DIR=out node main.ts --input D:\makefun-work\token-radar-01-kit\input\snapshot.json
 ```
+
+For more details, visit [make.fun/bounty/token-radar-01](https://make.fun/bounty/token-radar-01).
 
 ## License
 MIT / OSI-approved.
